@@ -6,9 +6,11 @@
 //   2. The first time the guard denies a call, this runner kills the process.
 //      (In testing, the hook's `continue: false` did not end a -p session.)
 //   3. A watchdog here reads the live event stream and kills the process if
-//      tool calls, output tokens or time go past the limit, in case the hook
-//      never fires. It can only see a call as it's announced, so on its own
-//      it can let at most one extra call through.
+//      tool calls, output tokens or time go past the limit. It's a backstop
+//      only, for when the hook never fires: it sees calls as they're
+//      announced, and Claude can announce several in one batch that start
+//      before the kill lands, so on its own it can overshoot by a batch.
+//      In the Pro test the hook held every time.
 // `--max-turns` is not used: in testing it did not stop runs.
 
 import { spawn, spawnSync } from "node:child_process";
