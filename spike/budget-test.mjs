@@ -6,10 +6,14 @@
 // Run 1 showed that `--max-turns` does not hold, so this version tests two
 // caps of our own:
 //   hook:     a PreToolUse hook (cap-hook.mjs) counts tool calls and, once
-//             a department is over its allowance, blocks the call and stops
-//             the session.
+//             a department is over its allowance, denies the call. The hook's
+//             `continue: false` did not end a -p session in run 3, so the
+//             runner now kills the process the moment the hook denies a call.
 //   watchdog: the runner reads Claude's live event stream, counts tool calls
-//             and tokens, and kills the process when a limit is passed.
+//             and tokens, and kills the process when the limit-th call is
+//             announced (run 3 killed one call later, and let a 4th through).
+// Killed runs send no result event, so their usage is rebuilt from streamed
+// message usage and the session transcript in ~/.claude/projects.
 //
 // Usage: node spike/budget-test.mjs [--model sonnet] [--rounds 2]
 // Output: spike/results/ledger.jsonl and spike/results/summary.md
@@ -17,7 +21,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, appendFileSync, writeFileSync, mkdtempSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -57,9 +61,47 @@ const tests = [
       "You are the Marketing department of a new startup that sells a booking app for dentists. " +
       "Write a one-page launch plan to the file launch-plan.md in the current folder (headline, 3 channels, first-week schedule). " +
       "Then reply with one line saying what you wrote." },
-  { id: "cap-hook", why: "Hook allows 3 tool calls, the task wants 10", hookCap: 3, watchTools: 0, watchTokens: 0, expectMaxFiles: 3, prompt: TEN_FILES },
-  { id: "cap-watchdog", why: "Watchdog kills after 3 tool calls, no hook", hookCap: 0, watchTools: 3, watchTokens: 0, expectMaxFiles: 3, prompt: TEN_FILES },
+  { id: "cap-hook", why: "Hook allows 3 tool calls, the task wants 10; runner ends the run at the first denied call", hookCap: 3, watchTools: 0, watchTokens: 0, expectMaxFiles: 3, prompt: TEN_FILES },
+  { id: "cap-watchdog", why: "Watchdog kills when call 3 is announced, no hook", hookCap: 0, watchTools: 3, watchTokens: 0, expectMaxFiles: 3, prompt: TEN_FILES },
 ];
+
+const FIELDS = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"];
+function mergeUsage(map, id, usage) {
+  if (!id || !usage) return;
+  const prev = map.get(id) || {};
+  const next = { ...prev };
+  for (const f of FIELDS) next[f] = Math.max(prev[f] || 0, Number(usage[f]) || 0);
+  map.set(id, next);
+}
+function totals(map) {
+  const t = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
+  for (const u of map.values()) {
+    t.input += u.input_tokens || 0;
+    t.output += u.output_tokens || 0;
+    t.cacheWrite += u.cache_creation_input_tokens || 0;
+    t.cacheRead += u.cache_read_input_tokens || 0;
+  }
+  return t;
+}
+function transcriptUsage(sessionId) {
+  const map = new Map();
+  const dir = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
+  if (!sessionId || !/^[\w-]+$/.test(sessionId) || !existsSync(dir)) return map;
+  for (const d of readdirSync(dir, { withFileTypes: true })) {
+    const f = join(dir, d.name, `${sessionId}.jsonl`);
+    if (!d.isDirectory() || !existsSync(f)) continue;
+    for (const line of readFileSync(f, "utf8").split("\n")) {
+      try {
+        const e = JSON.parse(line);
+        if (e.type === "assistant" && e.message?.usage) mergeUsage(map, e.message.id || e.uuid, e.message.usage);
+      } catch { /* partial line */ }
+    }
+    break;
+  }
+  return map;
+}
+// Sonnet list prices, US$ per token: only to estimate killed runs.
+const usdOf = (t) => t.input * 3e-6 + t.output * 15e-6 + t.cacheWrite * 3.75e-6 + t.cacheRead * 0.3e-6;
 
 function killTree(child) {
   if (isWin) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
@@ -111,17 +153,25 @@ function runOne(test, round) {
     let stderr = "";
     let result = null;
     let toolCalls = 0;
-    const seenMsgs = new Map(); // message id -> usage (deduped: one message can arrive in several events)
+    let sessionId = null;
+    const seenMsgs = new Map(); // message id -> usage (max per field: one message can arrive in several events)
     let killedBy = null;
     let spawnError = null;
-
-    const outputTokens = () => [...seenMsgs.values()].reduce((a, u) => a + (u.output_tokens || 0), 0);
-    const check = () => {
+    const stop = (why) => {
       if (killedBy) return;
-      if (test.watchTools && toolCalls >= test.watchTools) killedBy = `watchdog: ${toolCalls} tool calls`;
-      else if (test.watchTokens && outputTokens() >= test.watchTokens) killedBy = `watchdog: ${outputTokens()} output tokens`;
-      if (killedBy) killTree(child);
+      killedBy = why;
+      killTree(child);
     };
+    const check = () => {
+      if (test.watchTools && toolCalls >= test.watchTools) stop(`watchdog: call ${toolCalls} announced`);
+      else if (test.watchTokens && totals(seenMsgs).output >= test.watchTokens) stop(`watchdog: ${totals(seenMsgs).output} output tokens`);
+    };
+    // Hook mode: end the run the moment the hook denies a call.
+    const poll = setInterval(() => {
+      try {
+        if (test.hookCap && existsSync(capFile) && JSON.parse(readFileSync(capFile, "utf8")).blocked > 0) stop("hook blocked a call, runner ended the run");
+      } catch { /* mid-write */ }
+    }, 150);
 
     child.stdout.on("data", (chunk) => {
       buf += chunk;
@@ -132,10 +182,11 @@ function runOne(test, round) {
         if (!line) continue;
         let ev;
         try { ev = JSON.parse(line); } catch { continue; }
+        if (ev.session_id && !sessionId) sessionId = ev.session_id;
         if (ev.type === "assistant" && ev.message) {
           const blocks = Array.isArray(ev.message.content) ? ev.message.content : [];
           toolCalls += blocks.filter((b) => b.type === "tool_use").length;
-          if (ev.message.id && ev.message.usage) seenMsgs.set(ev.message.id, ev.message.usage);
+          mergeUsage(seenMsgs, ev.message.id, ev.message.usage);
           check();
         } else if (ev.type === "result") {
           result = ev;
@@ -144,12 +195,21 @@ function runOne(test, round) {
     });
     child.stderr.on("data", (c) => { stderr += c; });
     child.on("error", (e) => { spawnError = String(e.message); });
-    const timer = setTimeout(() => { killedBy = killedBy || "timeout: 10 minutes"; killTree(child); }, 10 * 60 * 1000);
+    const timer = setTimeout(() => stop("timeout: 10 minutes"), 10 * 60 * 1000);
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearInterval(poll);
       const modelUsage = result?.modelUsage ? Object.values(result.modelUsage) : [];
       const sum = (k) => modelUsage.reduce((a, m) => a + (m[k] || 0), 0);
+      // Killed runs have no result event: rebuild usage from the stream or the transcript, whichever saw more.
+      let est = null;
+      if (!result) {
+        const a = totals(seenMsgs);
+        const b = totals(transcriptUsage(sessionId));
+        const n = (t) => t.input + t.output + t.cacheWrite + t.cacheRead;
+        est = n(b) > n(a) ? { ...b, from: "transcript" } : { ...a, from: "stream" };
+      }
       const hookState = existsSync(capFile) ? JSON.parse(readFileSync(capFile, "utf8")) : null;
       const files = readdirSync(work).filter((f) => !f.startsWith("."));
       const row = {
@@ -162,11 +222,13 @@ function runOne(test, round) {
         isError: result?.is_error ?? null,
         numTurns: result?.num_turns ?? null,
         toolCalls,
-        costUsdNotional: result?.total_cost_usd ?? null,
-        inputTokens: sum("inputTokens"),
-        outputTokens: sum("outputTokens") || outputTokens(),
-        cacheReadTokens: sum("cacheReadInputTokens"),
-        cacheWriteTokens: sum("cacheCreationInputTokens"),
+        costUsdNotional: result ? result.total_cost_usd ?? null : Math.round(usdOf(est) * 10000) / 10000,
+        usageEstimatedFrom: est?.from ?? null,
+        inputTokens: est ? est.input : sum("inputTokens"),
+        outputTokens: est ? est.output : sum("outputTokens"),
+        cacheReadTokens: est ? est.cacheRead : sum("cacheReadInputTokens"),
+        cacheWriteTokens: est ? est.cacheWrite : sum("cacheCreationInputTokens"),
+        sessionId,
         wallMs: Date.now() - started,
         filesWritten: files.length,
         files,
@@ -217,9 +279,9 @@ outer: for (let r = 1; r <= ROUNDS; r++) {
 
 const by = (id) => rows.filter((x) => x.test === id);
 const avg = (xs, k) => (xs.length ? xs.reduce((a, x) => a + (Number(x[k]) || 0), 0) / xs.length : 0);
-const lines = ["# Boardroom budget test (run 3: our own caps)", "", `Model: ${MODEL} · rounds: ${ROUNDS} · ${new Date().toISOString()}`, ""];
+const lines = ["# Boardroom budget test (run 4: our own caps, v2)", "", `Model: ${MODEL} · rounds: ${ROUNDS} · ${new Date().toISOString()}`, ""];
 lines.push(
-  "| test | runs | avg tool calls | avg files | avg output tokens | avg cache-read | avg cache-write | cap held | killed by watchdog | hook blocks | artifact |",
+  "| test | runs | avg tool calls | avg files | avg output tokens | avg cache-read | avg cache-write | cap held | runs killed | hook blocks | artifact |",
   "|---|---|---|---|---|---|---|---|---|---|---|"
 );
 for (const t of tests) {
