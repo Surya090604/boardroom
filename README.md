@@ -11,10 +11,16 @@ Runs on the Claude plan you already have through Claude Code. No API key, no pai
 Needs Node 18+ and Claude Code signed in with your Claude plan (not an API key).
 
 ```bash
-npm run budget-test        # or: node spike/budget-test.mjs --rounds 3
+npm run budget-test        # or: node spike/budget-test.mjs --rounds 2
 ```
 
-It runs 3 small tasks a few times with turn caps, then writes `spike/results/summary.md`. Run `/usage` in Claude Code before and after and note the change.
+It runs 4 small tasks per round, then writes `spike/results/summary.md`. Run `/usage` in Claude Code before and after and note the change.
+
+### What we learned so far
+
+- Each headless job costs about 0.7% of a Pro 5-hour window, and most of that is the fixed cost of starting Claude Code (about 25k to 90k cached tokens).
+- `--max-turns` does not hold: a job capped at 3 turns ran 11 and wrote all 10 files.
+- So Boardroom uses its own caps: a PreToolUse hook (`spike/cap-hook.mjs`) that blocks calls and stops the session once a department is out of allowance, and a runner watchdog that reads Claude's live event stream and kills the process when a limit is passed.
 
 ## License
 
