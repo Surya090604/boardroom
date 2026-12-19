@@ -22,6 +22,7 @@ export function standup(company, results) {
     const failed = (r.audit || []).filter((a) => !a.verified);
     lines.push(`- **Done:** ${verified.map((a) => `${a.task} (${a.checks.map((c) => c.file).join(", ")})`).join("; ") || "nothing verified"}`);
     if (failed.length) lines.push(`- **Claimed but not verified:** ${failed.map((a) => a.task).join(", ")}`);
+    if (r.unreported?.length) lines.push(`- **Written but not reported:** ${r.unreported.join(", ")} (check them, then \`accept\` the task if they're good)`);
     lines.push(`- **Next:** ${s?.next || "(no status block)"}`);
     if (s?.blocked) lines.push(`- **Blocked:** ${s.blocked}`);
     if (s?.needs_board) lines.push(`- **Needs the board:** ${s.needs_board}`);

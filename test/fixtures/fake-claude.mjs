@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A stand-in for `claude -p --output-format stream-json`, for tests.
-// FAKE_MODE: good | liar | runaway | ratelimit
+// FAKE_MODE: good | liar | runaway | ratelimit | hookblock
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -27,6 +27,21 @@ if (mode === "good") {
 } else if (mode === "ratelimit") {
   process.stderr.write("Claude usage limit reached. Your limit resets at 5pm.\n");
   result("Claude usage limit reached");
+} else if (mode === "hookblock") {
+  // Behaves like a real run where the guard denies call 3: writes 2 files,
+  // the "guard" records a block, then it keeps trying until killed.
+  const sid = "sess-123";
+  out({ type: "system", subtype: "init", session_id: sid });
+  const proj = join(process.env.CLAUDE_CONFIG_DIR, "projects", "fake-proj");
+  mkdirSync(proj, { recursive: true });
+  writeFileSync(join(proj, `${sid}.jsonl`), JSON.stringify({ type: "assistant", message: { id: "m1", usage: { input_tokens: 5, output_tokens: 400, cache_creation_input_tokens: 38000, cache_read_input_tokens: 25000 } } }) + "\n");
+  mkdirSync(dir, { recursive: true });
+  for (const n of [1, 2]) {
+    writeFileSync(join(dir, `note-${n}.md`), "x");
+    out({ type: "assistant", session_id: sid, message: { id: `m${n}`, usage: { output_tokens: 10 }, content: [{ type: "tool_use", name: "Write" }] } });
+  }
+  writeFileSync(process.env.BOARDROOM_CAP_FILE, JSON.stringify({ calls: 2, blocked: 1, outside: 0, tools: ["Write", "Write"] }));
+  setInterval(() => out({ type: "assistant", message: { id: "mx", usage: { output_tokens: 1 }, content: [{ type: "text", text: "trying again" }] } }), 50);
 } else if (mode === "runaway") {
   let i = 0;
   const t = setInterval(() => {

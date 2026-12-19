@@ -1,15 +1,21 @@
 // Runs one department as its own headless Claude Code process, on the user's
-// Claude plan login, with two caps that actually hold:
-//   1. guard.mjs (PreToolUse hook): blocks calls and stops the session once
-//      the department is out of tool calls; keeps writes in its folder.
-//   2. A watchdog here: reads the live event stream and kills the process if
-//      tool calls, output tokens or time go past the hard limit.
+// Claude plan login, with caps that actually hold:
+//   1. guard.mjs (PreToolUse hook) runs before every tool call, so it is the
+//      real gate: past the allowance it denies the call, and keeps writes in
+//      the department's folder.
+//   2. The first time the guard denies a call, this runner kills the process.
+//      (In testing, the hook's `continue: false` did not end a -p session.)
+//   3. A watchdog here reads the live event stream and kills the process if
+//      tool calls, output tokens or time go past the limit, in case the hook
+//      never fires. It can only see a call as it's announced, so on its own
+//      it can let at most one extra call through.
 // `--max-turns` is not used: in testing it did not stop runs.
 
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync } from "node:fs";
 import { join, resolve, dirname, relative, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
+import { mergeUsage, totals, costUsd, bestTotals } from "./usage.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const guardPath = resolve(here, "..", "guard.mjs");
@@ -46,7 +52,7 @@ ${done.map((t) => `- [${t.id}] ${t.title}: ${t.artifacts.join(", ")}`).join("\n"
 ## Rules
 - ${skills}
 - Every task you finish must produce a real file (doc, page, sheet, code or draft) saved inside ${d.writeAnywhere ? "this project" : `${outDir}/`}. No file means the task isn't done.
-- You have a budget of ${d.maxToolCalls} tool calls this run. Work on the most important task first. When the budget runs out you'll be stopped.
+- You have a budget of ${d.maxToolCalls} tool calls this run, counted by the system. The moment you try one more, the run ends at once and you lose the chance to report. So plan to finish within the budget, save files as you go, and write your status block in your final reply. Work on the most important task first.
 - You can't send email, post, deploy or spend money. If a task needs that, write a draft and list it under "needs_board".
 - Be honest. Only list a task as done if its file exists.
 
@@ -97,7 +103,6 @@ function killTree(child) {
 
 export function runDepartment(company, d, p, opts = {}) {
   const maxToolCalls = d.maxToolCalls;
-  const hardToolCalls = maxToolCalls + 3;
   const hardOutputTokens = opts.hardOutputTokens ?? 20000;
   const timeoutMs = opts.timeoutMs ?? 15 * 60 * 1000;
   const outDir = join(p.artifacts, d.id);
@@ -147,10 +152,15 @@ export function runDepartment(company, d, p, opts = {}) {
     let result = null;
     let lastText = "";
     let toolCalls = 0;
+    let sessionId = null;
     const usageById = new Map();
     let killedBy = null;
     let spawnError = null;
-    const outTokens = () => [...usageById.values()].reduce((a, u) => a + (u.output_tokens || 0), 0);
+    const stop = (why) => {
+      if (killedBy) return;
+      killedBy = why;
+      killTree(child);
+    };
 
     child.stdout.on("data", (chunk) => {
       buf += chunk;
@@ -165,15 +175,15 @@ export function runDepartment(company, d, p, opts = {}) {
         } catch {
           continue;
         }
+        if (ev.session_id && !sessionId) sessionId = ev.session_id;
         if (ev.type === "assistant" && ev.message) {
           const blocks = Array.isArray(ev.message.content) ? ev.message.content : [];
           toolCalls += blocks.filter((b) => b.type === "tool_use").length;
           const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
           if (text) lastText = text;
-          if (ev.message.id && ev.message.usage) usageById.set(ev.message.id, ev.message.usage);
-          if (!killedBy && toolCalls > hardToolCalls) killedBy = `watchdog: ${toolCalls} tool calls`;
-          if (!killedBy && outTokens() > hardOutputTokens) killedBy = `watchdog: ${outTokens()} output tokens`;
-          if (killedBy) killTree(child);
+          mergeUsage(usageById, ev.message.id, ev.message.usage);
+          if (toolCalls > maxToolCalls) stop(`watchdog: ${toolCalls} tool calls (allowance ${maxToolCalls})`);
+          else if (totals(usageById).output > hardOutputTokens) stop(`watchdog: over ${hardOutputTokens} output tokens`);
         } else if (ev.type === "result") {
           result = ev;
         }
@@ -185,32 +195,42 @@ export function runDepartment(company, d, p, opts = {}) {
     child.on("error", (e) => {
       spawnError = String(e.message);
     });
-    const timer = setTimeout(() => {
-      killedBy = killedBy || `timeout: ${Math.round(timeoutMs / 60000)} minutes`;
-      killTree(child);
-    }, timeoutMs);
+    // End the run as soon as the guard has denied a call for budget reasons.
+    const poll = setInterval(() => {
+      try {
+        if (existsSync(capFile) && JSON.parse(readFileSync(capFile, "utf8")).blocked > 0) stop(`budget: tool-call allowance of ${maxToolCalls} used up`);
+      } catch {
+        /* file mid-write; check again next tick */
+      }
+    }, 150);
+    const timer = setTimeout(() => stop(`timeout: ${Math.round(timeoutMs / 60000)} minutes`), timeoutMs);
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearInterval(poll);
       const mu = result?.modelUsage ? Object.values(result.modelUsage) : [];
       const sum = (k) => mu.reduce((a, m) => a + (m[k] || 0), 0);
       const guard = existsSync(capFile) ? JSON.parse(readFileSync(capFile, "utf8")) : null;
       const replyText = typeof result?.result === "string" ? result.result : lastText;
-      const costUsd = Number(result?.total_cost_usd);
-      // If the run was killed there's no result event; estimate from streamed tokens (Sonnet list prices).
-      const est = [...usageById.values()].reduce(
-        (a, u) =>
-          a +
-          (u.input_tokens || 0) * 3e-6 +
-          (u.output_tokens || 0) * 15e-6 +
-          (u.cache_creation_input_tokens || 0) * 3.75e-6 +
-          (u.cache_read_input_tokens || 0) * 0.3e-6,
-        0
-      );
-      const credits = Math.round((Number.isFinite(costUsd) ? costUsd : est) * 1000) / 10;
+      const reported = Number(result?.total_cost_usd);
+      let tokens;
+      let usd;
+      let estimatedFrom = null;
+      if (Number.isFinite(reported)) {
+        usd = reported;
+        tokens = { input: sum("inputTokens"), output: sum("outputTokens"), cacheRead: sum("cacheReadInputTokens"), cacheWrite: sum("cacheCreationInputTokens") };
+      } else {
+        // Killed or crashed: no result event. Rebuild usage from the stream and the session transcript.
+        const t = bestTotals(usageById, sessionId, opts.projectsDir);
+        estimatedFrom = t.source;
+        tokens = { input: t.input, output: t.output, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite };
+        usd = costUsd(tokens, company.model);
+      }
+      const credits = Math.round(usd * 1000) / 10;
       const rateLimited = /rate.?limit|usage limit|limit reached|resets? at/i.test(stderr + (replyText || ""));
       done({
         dept: d.id,
+        sessionId,
         startedAt: new Date(started).toISOString(),
         wallMs: Date.now() - started,
         exitCode: code,
@@ -222,13 +242,9 @@ export function runDepartment(company, d, p, opts = {}) {
         guardOutside: guard?.outside ?? 0,
         killedBy,
         credits,
-        creditsEstimated: !Number.isFinite(costUsd),
-        tokens: {
-          input: sum("inputTokens"),
-          output: sum("outputTokens") || outTokens(),
-          cacheRead: sum("cacheReadInputTokens"),
-          cacheWrite: sum("cacheCreationInputTokens"),
-        },
+        creditsEstimated: estimatedFrom !== null,
+        estimatedFrom,
+        tokens,
         status: parseStatus(replyText),
         reply: (replyText || "").slice(-2000),
         rateLimited,
@@ -237,6 +253,24 @@ export function runDepartment(company, d, p, opts = {}) {
       });
     });
   });
+}
+
+// Files the department wrote during this run, whether or not it reported
+// them. A run that's stopped for budget never gets to write its status
+// block, so the standup still shows what it made.
+export function filesWritten(dir, sinceIso, root) {
+  const since = new Date(sinceIso).getTime() - 2000;
+  const out = [];
+  const walk = (d) => {
+    if (!existsSync(d)) return;
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const f = join(d, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (statSync(f).mtimeMs >= since) out.push(relative(root, f).split("\\").join("/"));
+    }
+  };
+  walk(dir);
+  return out;
 }
 
 // The auditor's first pass is free and deterministic: does each claimed file

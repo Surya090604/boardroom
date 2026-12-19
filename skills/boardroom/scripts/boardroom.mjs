@@ -8,6 +8,7 @@
 //   boardroom cycle [--dept marketing]       run one work cycle (departments run one at a time)
 //   boardroom fund --dept marketing --credits 40 [--kind seed|series-a|bridge|round]
 //   boardroom cut --dept sales [--reason "..."]
+//   boardroom accept --dept marketing --task t1 --files company/artifacts/marketing/plan.md
 //   boardroom report [--note path/to/ceo-note.md]
 //   boardroom status
 //
@@ -18,7 +19,7 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as C from "./lib/company.mjs";
-import { runDepartment, audit } from "./lib/runner.mjs";
+import { runDepartment, audit, filesWritten } from "./lib/runner.mjs";
 import { standup, boardReport, writeHq } from "./lib/report.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -101,6 +102,23 @@ async function main() {
     }
     case "cycle":
       return cycle();
+    case "accept": {
+      // The CEO accepts work a department made but didn't report (e.g. it was
+      // stopped for budget before writing its status block). Files must exist.
+      const c = C.load(p);
+      const d = C.dept(c, need("dept"));
+      const t = d.tasks.find((x) => x.id === need("task"));
+      if (!t) throw new Error(`No task ${flags.task} in ${d.id}.`);
+      const files = need("files").split(",").map((f) => f.trim()).filter(Boolean);
+      const missing = files.filter((f) => !existsSync(resolve(p.root, f)));
+      if (missing.length) throw new Error(`Not accepted, these files don't exist: ${missing.join(", ")}`);
+      Object.assign(t, { status: "done", artifacts: files, verified: true, cycleDone: c.cycle, acceptedBy: "ceo" });
+      C.save(c, p);
+      C.ledger({ kind: "accept", dept: d.id, task: t.id, files, cycle: c.cycle }, p);
+      writeHq(c, p);
+      console.log(`Accepted ${t.id} for ${d.name}: ${files.join(", ")}`);
+      break;
+    }
     case "report": {
       const c = C.load(p);
       const note = flags.note && existsSync(String(flags.note)) ? readFileSync(String(flags.note), "utf8") : "";
@@ -170,6 +188,8 @@ async function cycle() {
     }
     d.credits.spent += r.credits;
     r.audit = audit(r.status?.done, p, r.startedAt, d);
+    const claimed = new Set(r.audit.flatMap((a) => a.checks.map((x) => x.file)));
+    r.unreported = filesWritten(join(p.artifacts, d.id), r.startedAt, p.root).filter((f) => !claimed.has(f));
     for (const a of r.audit) {
       const t = d.tasks.find((x) => x.id === a.task);
       if (t && a.verified) {

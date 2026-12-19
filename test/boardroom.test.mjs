@@ -90,12 +90,33 @@ test("the watchdog kills a runaway department", () => {
   const t0 = Date.now();
   const r = br(cwd, ["cycle"], { FAKE_MODE: "runaway" });
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /stopped by watchdog: 9 tool calls/);
+  assert.match(r.out, /stopped by watchdog: 6 tool calls \(allowance 5\)/);
   assert.ok(Date.now() - t0 < 10000);
   const led = readFileSync(join(cwd, "company", "ledger.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
   const run = led.find((e) => e.kind === "run");
   assert.ok(run.creditsEstimated);
   assert.ok(run.credits > 0);
+});
+
+test("the first budget block ends the run, and killed runs still count their usage", () => {
+  const cwd = company();
+  const cfg = mkdtempSync(join(tmpdir(), "br-cfg-"));
+  br(cwd, ["hire", "--name", "Ops", "--credits", "60", "--max-tool-calls", "2"]);
+  br(cwd, ["task", "--dept", "ops", "--title", "Notes"]);
+  const t0 = Date.now();
+  const r = br(cwd, ["cycle"], { FAKE_MODE: "hookblock", CLAUDE_CONFIG_DIR: cfg });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /stopped by budget: tool-call allowance of 2 used up/);
+  assert.ok(Date.now() - t0 < 5000, "killed promptly, not left retrying");
+  const run = readFileSync(join(cwd, "company", "ledger.jsonl"), "utf8").trim().split("\n").map(JSON.parse).find((e) => e.kind === "run");
+  assert.equal(run.estimatedFrom, "transcript");
+  assert.equal(run.tokens.cacheWrite, 38000);
+  assert.equal(run.credits, 15.6, "38k cache-write + 25k cache-read + 400 out at Sonnet list price");
+  const su = readFileSync(join(cwd, "company", "standups", "cycle-1.md"), "utf8");
+  assert.match(su, /Written but not reported:.*note-1\.md.*note-2\.md/);
+  assert.notEqual(br(cwd, ["accept", "--dept", "ops", "--task", "t1", "--files", "company/artifacts/ops/nope.md"]).status, 0);
+  assert.equal(br(cwd, ["accept", "--dept", "ops", "--task", "t1", "--files", "company/artifacts/ops/note-1.md"]).status, 0);
+  assert.match(status(cwd).departments[0].tasks[0], /\[done\]/);
 });
 
 test("hitting the plan's usage limit pauses the company", () => {

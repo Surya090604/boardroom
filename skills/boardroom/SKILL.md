@@ -24,6 +24,7 @@ All company state lives in `./company/` in the current folder. Run every command
 | `BR cycle` | Run one work cycle: each active department works once, one at a time. Prints a standup. |
 | `BR fund --dept marketing --credits 40 --kind series-a` | Funding round from reserve |
 | `BR cut --dept sales --reason "..."` | Shut a department down. Its unspent credits go back to reserve. |
+| `BR accept --dept marketing --task t1 --files company/artifacts/marketing/plan.md` | Mark a task done from files the department wrote but didn't report (it was stopped for budget). Read the files first. |
 | `BR report --note company/board/ceo-note.md` | Board report with receipts, plus the HQ dashboard (`company/hq.html`) |
 | `BR status` | Company state as JSON |
 
@@ -41,7 +42,7 @@ All company state lives in `./company/` in the current folder. Run every command
 
 ### 2. Run cycles
 1. `BR cycle`. It runs each department as its own capped process (about 5 minutes each). Tell the user it's running.
-2. Read the standup it prints. Never claim work the standup doesn't verify. "Claimed but not verified" means the department said it did something and the file isn't there.
+2. Read the standup it prints. Never claim work the standup doesn't verify. "Claimed but not verified" means the department said it did something and the file isn't there. "Written but not reported" means it was stopped for budget before it could report: read those files, and if one really completes a task, `BR accept` it.
 3. Plan the next cycle: add tasks with `BR task` (each must produce a file), and accept good `new_tasks` departments proposed.
 4. Run another cycle only if the user asked for several, or asks you to continue. Default: one cycle, then report.
 
