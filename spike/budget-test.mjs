@@ -12,6 +12,10 @@
 //   watchdog: the runner reads Claude's live event stream, counts tool calls
 //             and tokens, and kills the process when the limit-th call is
 //             announced (run 3 killed one call later, and let a 4th through).
+//             Run 4 still let a 4th through once: Claude can announce several
+//             calls in one batch and they start before the kill lands. So the
+//             watchdog is only a backstop; the hook (which runs before each
+//             call) is the real gate.
 // Killed runs send no result event, so their usage is rebuilt from streamed
 // message usage and the session transcript in ~/.claude/projects.
 //

@@ -21,6 +21,7 @@ It runs 4 small tasks per round, then writes `spike/results/summary.md`. Run `/u
 - Each headless job costs about 0.7% of a Pro 5-hour window, and most of that is the fixed cost of starting Claude Code (about 25k to 90k cached tokens).
 - `--max-turns` does not hold: a job capped at 3 turns ran 11 and wrote all 10 files.
 - So Boardroom uses its own caps: a PreToolUse hook (`spike/cap-hook.mjs`) that denies calls once a department is out of allowance, with the runner killing the process at the first denial (the hook's own `continue: false` did not end the session), and a watchdog that reads the live event stream and kills the process when the limit-th call is announced.
+- Result (run 4): the hook held every time (3 files, 1 denial, run ended). The watchdog alone can overshoot by a batch, because Claude can announce several calls at once and they start before the kill lands, so it's a backstop only.
 - Killed runs send no final usage, so the test rebuilds it from streamed usage and the session transcript.
 
 ## License
