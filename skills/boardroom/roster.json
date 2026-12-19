@@ -1,0 +1,107 @@
+{
+  "note": "Free, open-source skills the CEO can hire as departments. Boardroom never copies them: each is installed from its own source, under its own license. Licenses checked on GitHub, 2026-12-19.",
+  "sources": [
+    {
+      "id": "knowledge-work-plugins",
+      "repo": "anthropics/knowledge-work-plugins",
+      "license": "Apache-2.0",
+      "install": "claude plugin marketplace add anthropics/knowledge-work-plugins  then  claude plugin install <plugin>@knowledge-work-plugins   (plugins: product-management, marketing, sales, customer-support, legal, finance, operations)"
+    },
+    {
+      "id": "marketingskills",
+      "repo": "coreyhaines31/marketingskills",
+      "license": "MIT",
+      "install": "npx skills add coreyhaines31/marketingskills -a claude-code"
+    },
+    {
+      "id": "claude-skills",
+      "repo": "alirezarezvani/claude-skills",
+      "license": "MIT",
+      "install": "/plugin marketplace add alirezarezvani/claude-skills  then  /plugin install c-level-skills@claude-code-skills  (also finance-skills, business-growth-skills, product-skills)"
+    },
+    {
+      "id": "superpowers",
+      "repo": "obra/superpowers",
+      "license": "MIT",
+      "install": "/plugin install superpowers@claude-plugins-official"
+    },
+    {
+      "id": "gstack",
+      "repo": "garrytan/gstack",
+      "license": "MIT",
+      "install": "See https://github.com/garrytan/gstack#install (needs Git and Bun). Optional."
+    }
+  ],
+  "departments": [
+    {
+      "name": "Product",
+      "what": "Turns the goal into a spec, a roadmap and user research.",
+      "skills": [
+        { "skill": "product-management:write-spec", "source": "knowledge-work-plugins", "license": "Apache-2.0", "use": "spec or PRD from the goal" },
+        { "skill": "product-management:roadmap-update", "source": "knowledge-work-plugins", "license": "Apache-2.0", "use": "now / next / later roadmap" },
+        { "skill": "product-management:competitive-brief", "source": "knowledge-work-plugins", "license": "Apache-2.0", "use": "competitor scan" },
+        { "skill": "product-management:product-brainstorming", "source": "knowledge-work-plugins", "license": "Apache-2.0", "use": "stress-test the idea" }
+      ]
+    },
+    {
+      "name": "Marketing",
+      "what": "Positioning, launch plan, landing page copy, pricing, content.",
+      "skills": [
+        { "skill": "launch-strategy", "source": "marketingskills", "license": "MIT", "use": "launch plan" },
+        { "skill": "copywriting", "source": "marketingskills", "license": "MIT", "use": "landing page and ad copy" },
+        { "skill": "pricing-strategy", "source": "marketingskills", "license": "MIT", "use": "pricing tiers" },
+        { "skill": "seo-audit", "source": "marketingskills", "license": "MIT", "use": "SEO plan" },
+        { "skill": "marketing:campaign-plan", "source": "knowledge-work-plugins", "license": "Apache-2.0", "use": "campaign brief and calendar" }
+      ]
+    },
+    {
+      "name": "Sales",
+      "what": "Ideal customer, prospect research, outreach drafts.",
+      "skills": [
+        { "skill": "cold-email", "source": "marketingskills", "license": "MIT", "use": "outreach sequence" },
+        { "skill": "sales:account-research", "source": "knowledge-work-plugins", "license": "Apache-2.0", "use": "research target companies" },
+        { "skill": "sales:draft-outreach", "source": "knowledge-work-plugins", "license": "Apache-2.0", "use": "personalised outreach drafts" },
+        { "skill": "sales:competitive-intelligence", "source": "knowledge-work-plugins", "license": "Apache-2.0", "use": "battlecards" }
+      ]
+    },
+    {
+      "name": "Engineering",
+      "what": "Builds the product in this repo. Needs --write-anywhere.",
+      "skills": [
+        { "skill": "superpowers:brainstorming", "source": "superpowers", "license": "MIT", "use": "design before code" },
+        { "skill": "superpowers:writing-plans", "source": "superpowers", "license": "MIT", "use": "implementation plan" },
+        { "skill": "superpowers:test-driven-development", "source": "superpowers", "license": "MIT", "use": "tests first" }
+      ]
+    },
+    {
+      "name": "Finance",
+      "what": "Unit economics, budget, simple financial model.",
+      "skills": [
+        { "skill": "finance-skills", "source": "claude-skills", "license": "MIT", "use": "SaaS metrics, budgets, model" },
+        { "skill": "finance:variance-analysis", "source": "knowledge-work-plugins", "license": "Apache-2.0", "use": "plan vs actual" }
+      ]
+    },
+    {
+      "name": "Customer support",
+      "what": "FAQ, help docs, reply templates.",
+      "skills": [
+        { "skill": "customer-support", "source": "knowledge-work-plugins", "license": "Apache-2.0", "use": "knowledge base and reply drafts" }
+      ]
+    },
+    {
+      "name": "Legal",
+      "what": "Terms, privacy policy, contract review. Always flagged as not legal advice.",
+      "skills": [
+        { "skill": "legal", "source": "knowledge-work-plugins", "license": "Apache-2.0", "use": "contract and policy review" }
+      ]
+    },
+    {
+      "name": "Strategy (CEO advisors)",
+      "what": "Board prep and hard calls. The CEO can consult these itself instead of hiring a department.",
+      "skills": [
+        { "skill": "c-level-skills", "source": "claude-skills", "license": "MIT", "use": "CEO, CFO, CMO advisors, board prep" },
+        { "skill": "office-hours", "source": "gstack", "license": "MIT", "use": "pushback on the idea before building" }
+      ]
+    }
+  ]
+}

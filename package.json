@@ -1,10 +1,14 @@
 {
   "name": "boardroom",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Give an AI company one goal. It hires free Claude skills as departments, runs on usage budgets, and reports to you like a board.",
   "type": "module",
   "license": "MIT",
   "private": true,
   "engines": { "node": ">=18" },
-  "scripts": { "budget-test": "node spike/budget-test.mjs" }
+  "bin": { "boardroom": "skills/boardroom/scripts/boardroom.mjs" },
+  "scripts": {
+    "test": "node --test test/boardroom.test.mjs",
+    "budget-test": "node spike/budget-test.mjs"
+  }
 }
