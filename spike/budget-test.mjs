@@ -7,7 +7,7 @@
 // Output: spike/results/ledger.jsonl and spike/results/summary.md
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, appendFileSync, writeFileSync, mkdtempSync, existsSync } from "node:fs";
+import { mkdirSync, appendFileSync, writeFileSync, mkdtempSync, existsSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -61,17 +61,28 @@ const tests = [
 function runOne(test, round) {
   const work = mkdtempSync(join(tmpdir(), `boardroom-${test.id}-`));
   const started = Date.now();
+  // The prompt goes in on stdin, not as an argument. On Windows, claude is a
+  // .cmd shim that needs shell: true, and the shell splits an argument with
+  // spaces into words, so `-p "<prompt>"` would only pass the first word.
+  // Every argument below is free of spaces, so it survives the shell intact.
   const res = spawnSync(
     "claude",
     [
-      "-p", test.prompt,
+      "-p",
       "--output-format", "json",
       "--model", MODEL,
       "--max-turns", String(test.maxTurns),
       "--permission-mode", "acceptEdits",
       "--allowedTools", "Write,Edit,Read",
     ],
-    { cwd: work, encoding: "utf8", timeout: 10 * 60 * 1000, maxBuffer: 50 * 1024 * 1024, shell: process.platform === "win32" }
+    {
+      cwd: work,
+      input: test.prompt,
+      encoding: "utf8",
+      timeout: 10 * 60 * 1000,
+      maxBuffer: 50 * 1024 * 1024,
+      shell: process.platform === "win32",
+    }
   );
   const wallMs = Date.now() - started;
   let json = null;
@@ -99,6 +110,11 @@ function runOne(test, round) {
     cacheWriteTokens: sum("cacheCreationInputTokens") || json?.usage?.cache_creation_input_tokens || 0,
     wallMs,
     artifactWritten: test.id === "artifact" ? existsSync(join(work, "launch-plan.md")) : null,
+    filesWritten: readdirSync(work).length,
+    workDir: work,
+    reply: typeof json?.result === "string" ? json.result.slice(0, 1000) : null,
+    permissionDenials: (json?.permission_denials || []).map((d) => d.tool_name || d.toolName || String(d)),
+    stdoutHead: json ? null : (res.stdout || "").slice(0, 500),
     rateLimited: /rate.?limit|usage limit|limit reached/i.test((res.stderr || "") + (json?.result || "")),
     error: res.error ? String(res.error.message) : null,
     stderrTail: (res.stderr || "").slice(-300),
@@ -119,8 +135,10 @@ outer: for (let r = 1; r <= ROUNDS; r++) {
     }
     console.log(
       `${row.subtype ?? "no-json"} · turns ${row.numTurns} · in ${row.inputTokens} out ${row.outputTokens} · ` +
-        `cache ${row.cacheReadTokens} · ~$${row.costUsdNotional ?? "?"} (notional) · ${row.wallMs}ms`
+        `cache ${row.cacheReadTokens} · ~$${row.costUsdNotional ?? "?"} (notional) · files ${row.filesWritten} · ${row.wallMs}ms`
     );
+    if (row.reply) console.log(`    reply: ${row.reply.split("\n")[0].slice(0, 160)}`);
+    if (row.permissionDenials.length) console.log(`    permission denied: ${row.permissionDenials.join(", ")}`);
     if (row.rateLimited) {
       console.log("Hit the plan's usage limit. Stopping here; results so far are saved.");
       break outer;
@@ -132,8 +150,8 @@ const by = (id) => rows.filter((x) => x.test === id);
 const avg = (xs, k) => (xs.length ? xs.reduce((a, x) => a + (Number(x[k]) || 0), 0) / xs.length : 0);
 const lines = ["# Boardroom budget test", "", `Model: ${MODEL} · rounds: ${ROUNDS} · ${new Date().toISOString()}`, ""];
 lines.push(
-  "| test | runs | avg turns | avg output tokens | avg cache-read tokens | avg notional $ | turn cap held | artifact |",
-  "|---|---|---|---|---|---|---|---|"
+  "| test | runs | avg turns | avg output tokens | avg cache-read tokens | avg notional $ | avg files | turn cap held | artifact | permission denials |",
+  "|---|---|---|---|---|---|---|---|---|---|"
 );
 for (const t of tests) {
   const xs = by(t.id);
@@ -141,9 +159,12 @@ for (const t of tests) {
   const art = t.id === "artifact" ? `${xs.filter((x) => x.artifactWritten).length}/${xs.length}` : "-";
   lines.push(
     `| ${t.id} | ${xs.length} | ${avg(xs, "numTurns").toFixed(1)} | ${avg(xs, "outputTokens").toFixed(0)} | ` +
-      `${avg(xs, "cacheReadTokens").toFixed(0)} | ${avg(xs, "costUsdNotional").toFixed(4)} | ${capHeld ? "yes" : "NO"} | ${art} |`
+      `${avg(xs, "cacheReadTokens").toFixed(0)} | ${avg(xs, "costUsdNotional").toFixed(4)} | ${avg(xs, "filesWritten").toFixed(1)} | ` +
+      `${capHeld ? "yes" : "NO"} | ${art} | ${xs.reduce((a, x) => a + x.permissionDenials.length, 0)} |`
   );
 }
+lines.push("", "## Replies (first line of each)", "");
+for (const x of rows) lines.push(`- ${x.test} r${x.round}: ${(x.reply || x.stdoutHead || "(none)").split("\n")[0].slice(0, 200)}`);
 lines.push("", `Rate limited during run: ${rows.some((x) => x.rateLimited) ? "yes" : "no"}`);
 lines.push("", "Also note your usage % before and after (run /usage in Claude Code), so we can turn tokens into credits.");
 writeFileSync(join(outDir, "summary.md"), lines.join("\n") + "\n");
