@@ -43,6 +43,12 @@ if (max && state.calls >= max) {
 }
 
 const tool = input.tool_name || "?";
+// Departments never get a shell (the runner also disallows these tools).
+if (tool === "Bash" || tool === "PowerShell") {
+  state.shell = (state.shell || 0) + 1;
+  save();
+  deny("Boardroom: departments can't run shell commands. Write a file instead, and list anything that needs a command under needs_board.", false);
+}
 if (writeRoot && (tool === "Write" || tool === "Edit" || tool === "MultiEdit" || tool === "NotebookEdit")) {
   const p = input.tool_input?.file_path || input.tool_input?.notebook_path || "";
   const abs = isAbsolute(p) ? p : resolve(input.cwd || process.cwd(), p);

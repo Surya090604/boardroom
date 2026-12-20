@@ -119,6 +119,27 @@ test("the first budget block ends the run, and killed runs still count their usa
   assert.match(status(cwd).departments[0].tasks[0], /\[done\]/);
 });
 
+test("a department's run stops when its credits are spent", () => {
+  const cwd = company();
+  br(cwd, ["hire", "--name", "Eng", "--credits", "20"]);
+  br(cwd, ["task", "--dept", "eng", "--title", "Build"]);
+  const r = br(cwd, ["cycle"], { FAKE_MODE: "spender" });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /stopped by budget: [\d.]+ of 20 credits used/);
+  const d = status(cwd).departments[0];
+  // Usage that arrives while the kill lands still counts (it was really used), so allow two messages over.
+  assert.ok(d.credits.spent >= 20 && d.credits.spent <= 23, `spent ${d.credits.spent}: overshoot is at most a couple of messages`);
+  assert.equal(d.status, "out-of-credits");
+});
+
+test("departments under the minimum to start aren't run", () => {
+  const cwd = company();
+  br(cwd, ["hire", "--name", "A", "--credits", "10"]);
+  br(cwd, ["cycle"], { FAKE_MODE: "spender" });
+  assert.match(readFileSync(join(cwd, "company", "standups", "cycle-1.md"), "utf8"), /out of credits/);
+  assert.equal(status(cwd).departments[0].credits.spent, 0);
+});
+
 test("hitting the plan's usage limit pauses the company", () => {
   const cwd = company();
   br(cwd, ["hire", "--name", "A", "--credits", "60"]);
@@ -164,6 +185,19 @@ test("guard: counts tool calls, then blocks and stops the session", () => {
   const third = guard({ tool_name: "Read" }, env);
   assert.equal(third.hookSpecificOutput.permissionDecision, "deny");
   assert.equal(third.continue, false);
+});
+
+test("guard: departments can't use a shell, but the run goes on", () => {
+  const dir = mkdtempSync(join(tmpdir(), "br-guard-"));
+  const env = { BOARDROOM_CAP_FILE: join(dir, "cap.json"), BOARDROOM_MAX_TOOL_CALLS: "10", BOARDROOM_WRITE_ROOT: dir };
+  for (const tool_name of ["Bash", "PowerShell"]) {
+    const out = guard({ tool_name, tool_input: { command: "ls" } }, env);
+    assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
+    assert.notEqual(out.continue, false);
+  }
+  const cap = JSON.parse(readFileSync(join(dir, "cap.json"), "utf8"));
+  assert.equal(cap.shell, 2);
+  assert.equal(cap.blocked, 0, "a shell attempt isn't a budget block, so the runner doesn't kill the run");
 });
 
 test("guard: keeps writes inside the department's folder", () => {

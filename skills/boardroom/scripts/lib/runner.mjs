@@ -11,6 +11,9 @@
 //      announced, and Claude can announce several in one batch that start
 //      before the kill lands, so on its own it can overshoot by a batch.
 //      In the Pro test the hook held every time.
+//   4. Credits: the same watchdog prices the streamed usage live and stops
+//      the run once the department's balance is spent. It can overshoot by
+//      the one message that crossed the line, never by a whole run.
 // `--max-turns` is not used: in testing it did not stop runs.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -29,6 +32,11 @@ const isWin = process.platform === "win32";
 const q = (s) => (isWin && /[\s&()^|<>]/.test(s) ? `"${s}"` : s);
 
 const TOOLS = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Skill";
+// Departments never get a shell, even if the user's own settings allow one.
+const NO_TOOLS = "Bash,PowerShell,BashOutput,KillShell";
+// A run's first message alone writes the whole prompt to cache (about 14
+// credits on Sonnet), so a department needs at least this much to start.
+export const MIN_CREDITS_TO_START = 15;
 
 export function buildPrompt(company, d, p) {
   const open = d.tasks.filter((t) => t.status !== "done");
@@ -54,7 +62,7 @@ ${done.map((t) => `- [${t.id}] ${t.title}: ${t.artifacts.join(", ")}`).join("\n"
 ## Rules
 - ${skills}
 - Every task you finish must produce a real file (doc, page, sheet, code or draft) saved inside ${d.writeAnywhere ? "this project" : `${outDir}/`}. No file means the task isn't done.
-- You have a budget of ${d.maxToolCalls} tool calls this run, counted by the system. The moment you try one more, the run ends at once and you lose the chance to report. So plan to finish within the budget, save files as you go, and write your status block in your final reply. Work on the most important task first.
+- You have a budget of ${d.maxToolCalls} tool calls and about ${Math.floor(d.credits.granted - d.credits.spent)} credits this run, both counted by the system; when either runs out, the run ends at once and you lose the chance to report. So plan to finish within the budget, save files as you go, and write your status block in your final reply. Work on the most important task first.
 - You can't send email, post, deploy or spend money. If a task needs that, write a draft and list it under "needs_board".
 - Be honest. Only list a task as done if its file exists.
 
@@ -105,6 +113,9 @@ function killTree(child) {
 
 export function runDepartment(company, d, p, opts = {}) {
   const maxToolCalls = d.maxToolCalls;
+  // Credit cap: the department's balance when the run starts. The watchdog
+  // prices the streamed usage live and stops the run once it's spent.
+  const creditLimit = opts.creditLimit ?? Math.max(0, d.credits.granted - d.credits.spent);
   const hardOutputTokens = opts.hardOutputTokens ?? 20000;
   const timeoutMs = opts.timeoutMs ?? 15 * 60 * 1000;
   const outDir = join(p.artifacts, d.id);
@@ -123,21 +134,27 @@ export function runDepartment(company, d, p, opts = {}) {
   const prompt = buildPrompt(company, d, p);
   const started = Date.now();
 
+  // A .mjs/.js stand-in (tests) runs through node directly; Windows can't execute it via the shell.
+  const bin = opts.claudeBin || "claude";
+  const viaNode = /\.(m?js|cjs)$/i.test(bin);
+
   return new Promise((done) => {
     const child = spawn(
-      opts.claudeBin || "claude",
+      viaNode ? process.execPath : bin,
       [
+        ...(viaNode ? [bin] : []),
         "-p",
         "--output-format", "stream-json",
         "--verbose",
         "--model", company.model || "sonnet",
         "--permission-mode", "acceptEdits",
         "--allowedTools", TOOLS,
-        "--settings", q(settingsFile),
+        "--disallowedTools", NO_TOOLS,
+        "--settings", viaNode ? settingsFile : q(settingsFile),
       ],
       {
         cwd: p.root,
-        shell: isWin,
+        shell: isWin && !viaNode,
         detached: !isWin,
         env: {
           ...process.env,
@@ -184,7 +201,9 @@ export function runDepartment(company, d, p, opts = {}) {
           const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
           if (text) lastText = text;
           mergeUsage(usageById, ev.message.id, ev.message.usage);
+          const liveCredits = costUsd(totals(usageById), company.model) * 100;
           if (toolCalls > maxToolCalls) stop(`watchdog: ${toolCalls} tool calls (allowance ${maxToolCalls})`);
+          else if (liveCredits >= creditLimit) stop(`budget: ${Math.round(liveCredits * 10) / 10} of ${Math.round(creditLimit * 10) / 10} credits used`);
           else if (totals(usageById).output > hardOutputTokens) stop(`watchdog: over ${hardOutputTokens} output tokens`);
         } else if (ev.type === "result") {
           result = ev;

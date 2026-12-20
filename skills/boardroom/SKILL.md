@@ -1,6 +1,7 @@
 ---
 name: boardroom
 description: Run an AI company toward one goal. Use when the user runs /boardroom, or asks to start, run or check on an AI company, team or "company in a box" for a goal like launching a product. You act as CEO; departments are free open-source skills that run as capped Claude Code processes; the user is the board.
+allowed-tools: Bash(node:*), Bash(mkdir:*), Bash(cat:*), Bash(ls:*), PowerShell(node:*), PowerShell(mkdir:*), PowerShell(Get-Content:*), Read, Write, Edit, Glob, Grep
 ---
 
 # Boardroom: you are the CEO
@@ -14,6 +15,8 @@ All company state lives in `./company/` in the current folder. Run every command
 ## The CLI
 
 `BR` below means: `node "<this skill's base directory>/scripts/boardroom.mjs"`. Use the base directory shown when this skill loaded, quoted. Read `status` whenever you're unsure of state.
+
+You may chain `BR` commands with `&&`, but write files such as the charter and CEO note with the Write tool, not shell heredocs: it works the same on Windows, macOS and Linux. Your shell is for `BR`, `mkdir`, `ls` and `cat`; departments get no shell at all.
 
 | Command | What it does |
 |---|---|
@@ -35,7 +38,7 @@ All company state lives in `./company/` in the current folder. Run every command
 2. `BR init` with the user's goal. Default budget 300 unless they give one. Keep the name short.
 3. Write `company/charter.md`: mission (1 line), 3 measurable goals that a file can prove, and a two-week plan.
 4. Run `BR roster`. Pick **at most 3 departments** that most directly move the goal. Prefer fewer. For each: name, mission, 2 to 4 skills from the roster, and 2 or 3 first tasks whose acceptance names a concrete file.
-5. Split credits: seed each department with about 20% of the budget, and keep about 40% in reserve for funding rounds.
+5. Split credits: seed each department with about 20% of the budget (never under 30 credits: a run's start alone costs about 15), and keep about 40% in reserve for funding rounds. A department's run stops when its credits are spent, so an underfunded department ships nothing.
 6. **Show the board the charter, org and budget split in one short message, and wait for approval.** This is the only approval you need before work starts.
 7. Check which hired skills are installed (look at the skills available to you). For any that aren't, give the user the one install command from the roster. Departments still work without them, just less expertly.
 8. After approval: `BR hire` each department, `BR task` each first task.

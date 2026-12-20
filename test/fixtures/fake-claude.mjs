@@ -1,6 +1,6 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 // A stand-in for `claude -p --output-format stream-json`, for tests.
-// FAKE_MODE: good | liar | runaway | ratelimit | hookblock
+// FAKE_MODE: good | liar | runaway | ratelimit | hookblock | spender
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -42,6 +42,14 @@ if (mode === "good") {
   }
   writeFileSync(process.env.BOARDROOM_CAP_FILE, JSON.stringify({ calls: 2, blocked: 1, outside: 0, tools: ["Write", "Write"] }));
   setInterval(() => out({ type: "assistant", message: { id: "mx", usage: { output_tokens: 1 }, content: [{ type: "text", text: "trying again" }] } }), 50);
+} else if (mode === "spender") {
+  // No tool calls, just keeps thinking: each message costs 1.5 credits (4k cache-write tokens on Sonnet).
+  let i = 0;
+  const t = setInterval(() => {
+    i++;
+    out({ type: "assistant", message: { id: `m${i}`, usage: { output_tokens: 0, cache_creation_input_tokens: 4000 }, content: [{ type: "text", text: "thinking" }] } });
+    if (i > 200) clearInterval(t);
+  }, 1000);
 } else if (mode === "runaway") {
   let i = 0;
   const t = setInterval(() => {

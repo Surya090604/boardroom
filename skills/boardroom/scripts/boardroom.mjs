@@ -19,7 +19,7 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as C from "./lib/company.mjs";
-import { runDepartment, audit, filesWritten } from "./lib/runner.mjs";
+import { runDepartment, audit, filesWritten, MIN_CREDITS_TO_START } from "./lib/runner.mjs";
 import { standup, boardReport, writeHq } from "./lib/report.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -37,7 +37,7 @@ const need = (k) => {
   return String(flags[k]);
 };
 const p = C.paths(flags.root ? String(flags.root) : process.cwd());
-const MIN_CREDITS_TO_RUN = 5;
+const MIN_CREDITS_TO_RUN = MIN_CREDITS_TO_START;
 
 async function main() {
   switch (cmd) {
